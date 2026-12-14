@@ -1,9 +1,14 @@
 package com.renat.calculator
 
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -15,38 +20,63 @@ import java.math.RoundingMode
 class MainActivity : AppCompatActivity() {
 
     private lateinit var display: TextView
+    private lateinit var preview: TextView
     private val expression = StringBuilder()
+    private var justEvaluated = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.statusBarColor = Color.parseColor("#0C0E13")
+        window.navigationBarColor = Color.parseColor("#0C0E13")
+
         display = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 46f)
             setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setSingleLine()
             setHorizontallyScrolling(true)
             text = "0"
-            val pad = dp(20)
-            setPadding(pad, dp(24), pad, dp(12))
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+
+        preview = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextColor(Color.parseColor("#9AA3B5"))
+            gravity = Gravity.END
+            text = ""
+            visibility = View.GONE
+            setPadding(dp(24), 0, dp(24), dp(10))
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#1B1B1F"))
+            background = GradientDrawable().apply {
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = intArrayOf(Color.parseColor("#171A22"), Color.parseColor("#0C0E13"))
+            }
+            setPadding(dp(12), 0, dp(12), dp(18))
         }
 
         root.addView(
             display,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.3f)
+        )
+        root.addView(
+            preview,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.END }
         )
 
         val rows = listOf(
             listOf("C", "(", ")", "\u00F7"),
             listOf("7", "8", "9", "\u00D7"),
-            listOf("4", "5", "6", "-"),
+            listOf("4", "5", "6", "\u2212"),
             listOf("1", "2", "3", "+"),
-            listOf(".", "0", "=", "<")
+            listOf(".", "0", "\u232B", "=")
         )
 
         for (row in rows) {
@@ -58,27 +88,61 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             )
             for (key in row) {
-                val button = Button(this).apply {
-                    text = key
-                    textSize = 22f
-                    setTextColor(Color.WHITE)
-                    setBackgroundColor(
-                        when (key) {
-                            "=" -> Color.parseColor("#F57C00")
-                            "C", "<" -> Color.parseColor("#3C3C44")
-                            else -> Color.parseColor("#26262C")
-                        }
-                    )
-                }
+                val button = makeKey(key)
                 button.setOnClickListener { onKey(key) }
                 rowLayout.addView(
                     button,
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                        setMargins(dp(5), dp(5), dp(5), dp(5))
+                    }
                 )
             }
         }
 
         setContentView(root)
+    }
+
+    private fun makeKey(key: String): Button {
+        val button = Button(this)
+        button.text = key
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+        button.isAllCaps = false
+        button.stateListAnimator = null
+
+        val bgColors: IntArray
+        val textColor: Int
+        when {
+            key == "=" -> {
+                bgColors = intArrayOf(Color.parseColor("#8B5CF6"), Color.parseColor("#6366F1"))
+                textColor = Color.WHITE
+            }
+            key == "C" || key == "\u232B" -> {
+                bgColors = intArrayOf(Color.parseColor("#3A2530"))
+                textColor = Color.parseColor("#FF8A80")
+            }
+            key == "." || (key.length == 1 && key[0].isDigit()) -> {
+                bgColors = intArrayOf(Color.parseColor("#232836"))
+                textColor = Color.parseColor("#F2F4F8")
+            }
+            else -> {
+                bgColors = intArrayOf(Color.parseColor("#272E45"))
+                textColor = Color.parseColor("#BFA9FF")
+            }
+        }
+
+        val background = GradientDrawable().apply {
+            if (bgColors.size > 1) {
+                orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                colors = bgColors
+            } else {
+                setColor(bgColors[0])
+            }
+            cornerRadius = dp(24).toFloat()
+        }
+        button.background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), background, null)
+        button.setTextColor(ColorStateList.valueOf(textColor))
+
+        return button
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -87,15 +151,21 @@ class MainActivity : AppCompatActivity() {
         when (key) {
             "C" -> {
                 expression.setLength(0)
+                justEvaluated = false
                 updateDisplay()
             }
-            "<" -> {
+            "\u232B" -> {
                 if (expression.isNotEmpty()) expression.deleteCharAt(expression.length - 1)
+                justEvaluated = false
                 updateDisplay()
             }
             "=" -> evaluate()
             else -> {
+                if (justEvaluated && (key == "(" || key == "." || key[0].isDigit())) {
+                    expression.setLength(0)
+                }
                 expression.append(key)
+                justEvaluated = false
                 updateDisplay()
             }
         }
@@ -108,14 +178,36 @@ class MainActivity : AppCompatActivity() {
             val result = Parser(text).parse().stripTrailingZeros().toPlainString()
             expression.setLength(0)
             expression.append(result)
+            justEvaluated = true
             updateDisplay()
         } catch (e: Exception) {
             display.text = "\u041E\u0448\u0438\u0431\u043A\u0430"
+            preview.visibility = View.GONE
         }
     }
 
     private fun updateDisplay() {
-        display.text = if (expression.isEmpty()) "0" else expression.toString()
+        val text = if (expression.isEmpty()) "0" else expression.toString()
+        display.text = text
+        updatePreview(text)
+    }
+
+    private fun updatePreview(current: String) {
+        if (justEvaluated || current == "0") {
+            preview.visibility = View.GONE
+            return
+        }
+        val result = try {
+            Parser(current).parse().stripTrailingZeros().toPlainString()
+        } catch (e: Exception) {
+            null
+        }
+        if (result != null && result != current) {
+            preview.text = "= $result"
+            preview.visibility = View.VISIBLE
+        } else {
+            preview.visibility = View.GONE
+        }
     }
 }
 
