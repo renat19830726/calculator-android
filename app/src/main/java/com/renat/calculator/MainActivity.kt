@@ -6,6 +6,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -16,6 +18,9 @@ import androidx.appcompat.app.AppCompatActivity
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -23,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var preview: TextView
     private val expression = StringBuilder()
     private var justEvaluated = false
+    private var fetchingTemp = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,11 +99,41 @@ class MainActivity : AppCompatActivity() {
                 rowLayout.addView(
                     button,
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-                        setMargins(dp(5), dp(5), dp(5), dp(5))
+                        setMargins(dp(7), dp(7), dp(7), dp(7))
                     }
                 )
             }
         }
+
+        val tempRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(
+            tempRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60)).apply {
+                topMargin = dp(4)
+            }
+        )
+        val tempButton = Button(this).apply {
+            text = "\u00B0C \u0432\u043E \u0412\u043B\u0430\u0434\u0438\u0432\u043E\u0441\u0442\u043E\u043A\u0435"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isAllCaps = false
+            stateListAnimator = null
+            setTextColor(Color.WHITE)
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF),
+                GradientDrawable().apply {
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    colors = intArrayOf(Color.parseColor("#2FB573"), Color.parseColor("#1E8E5A"))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), Color.parseColor("#4CD695"))
+                },
+                null
+            )
+        }
+        tempButton.setOnClickListener { fetchTemperature() }
+        tempRow.addView(
+            tempButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
+        )
 
         setContentView(root)
     }
@@ -105,28 +141,33 @@ class MainActivity : AppCompatActivity() {
     private fun makeKey(key: String): Button {
         val button = Button(this)
         button.text = key
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
         button.isAllCaps = false
         button.stateListAnimator = null
 
         val bgColors: IntArray
         val textColor: Int
+        val strokeColor: Int?
         when {
             key == "=" -> {
                 bgColors = intArrayOf(Color.parseColor("#8B5CF6"), Color.parseColor("#6366F1"))
                 textColor = Color.WHITE
+                strokeColor = null
             }
             key == "C" || key == "\u232B" -> {
                 bgColors = intArrayOf(Color.parseColor("#3A2530"))
                 textColor = Color.parseColor("#FF8A80")
+                strokeColor = Color.parseColor("#7C4650")
             }
             key == "." || (key.length == 1 && key[0].isDigit()) -> {
                 bgColors = intArrayOf(Color.parseColor("#232836"))
                 textColor = Color.parseColor("#F2F4F8")
+                strokeColor = Color.parseColor("#39415A")
             }
             else -> {
                 bgColors = intArrayOf(Color.parseColor("#272E45"))
                 textColor = Color.parseColor("#BFA9FF")
+                strokeColor = Color.parseColor("#4A5480")
             }
         }
 
@@ -137,9 +178,10 @@ class MainActivity : AppCompatActivity() {
             } else {
                 setColor(bgColors[0])
             }
-            cornerRadius = dp(24).toFloat()
+            cornerRadius = dp(18).toFloat()
         }
         button.background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), background, null)
+        if (strokeColor != null) background.setStroke(dp(1), strokeColor)
         button.setTextColor(ColorStateList.valueOf(textColor))
 
         return button
@@ -208,6 +250,48 @@ class MainActivity : AppCompatActivity() {
         } else {
             preview.visibility = View.GONE
         }
+    }
+
+    private fun fetchTemperature() {
+        if (fetchingTemp) return
+        fetchingTemp = true
+        preview.text = "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430\u2026"
+        preview.visibility = View.VISIBLE
+        Executors.newSingleThreadExecutor().execute {
+            val text = try {
+                val connection = URL(TEMP_URL).openConnection() as HttpURLConnection
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
+                val json = connection.inputStream.bufferedReader().use { it.readText() }
+                formatTemperature(json) ?: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u043B\u0443\u0447\u0438\u0442\u044C"
+            } catch (e: Exception) {
+                "\u041D\u0435\u0442 \u0441\u0435\u0442\u0438"
+            }
+            Handler(Looper.getMainLooper()).post {
+                fetchingTemp = false
+                preview.text = text
+                preview.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun formatTemperature(json: String): String? {
+        val key = "\"temperature\":"
+        val start = json.indexOf(key)
+        if (start < 0) return null
+        var i = start + key.length
+        while (i < json.length && json[i] == ' ') i++
+        var end = i
+        while (end < json.length && (json[end].isDigit() || json[end] == '-' || json[end] == '.')) end++
+        val value = json.substring(i, end).toDoubleOrNull() ?: return null
+        val whole = if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+        val sign = if (value > 0) "+" else ""
+        return "\u0412\u043B\u0430\u0434\u0438\u0432\u043E\u0441\u0442\u043E\u043A: $sign$whole\u00B0C"
+    }
+
+    companion object {
+        private const val TEMP_URL =
+            "https://api.open-meteo.com/v1/forecast?latitude=43.1155&longitude=131.8855&current_weather=true"
     }
 }
 
