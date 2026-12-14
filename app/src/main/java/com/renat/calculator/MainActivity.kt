@@ -276,8 +276,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatTemperature(json: String): String? {
+        val block = json.indexOf("\"current_weather\":{")
+        if (block < 0) return null
         val key = "\"temperature\":"
-        val start = json.indexOf(key)
+        val start = json.indexOf(key, block)
         if (start < 0) return null
         var i = start + key.length
         while (i < json.length && json[i] == ' ') i++
