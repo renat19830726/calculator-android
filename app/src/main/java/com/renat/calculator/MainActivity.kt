@@ -65,6 +65,36 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), 0, dp(12), dp(18))
         }
 
+        val charRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(
+            charRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                topMargin = dp(8)
+            }
+        )
+        val charButton = Button(this).apply {
+            text = "中文 · иероглиф"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            isAllCaps = false
+            stateListAnimator = null
+            setTextColor(Color.WHITE)
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF),
+                GradientDrawable().apply {
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    colors = intArrayOf(Color.parseColor("#E63946"), Color.parseColor("#A61B12"))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), Color.parseColor("#F4A08C"))
+                },
+                null
+            )
+        }
+        charButton.setOnClickListener { showRandomCharacter() }
+        charRow.addView(
+            charButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
+        )
+
         root.addView(
             display,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.3f)
@@ -252,6 +282,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showRandomCharacter() {
+        val (char, pinyin, translation) = CHARACTERS.random()
+        display.text = char.toString()
+        preview.text = "$pinyin · $translation"
+        preview.visibility = View.VISIBLE
+    }
+
     private fun fetchTemperature() {
         if (fetchingTemp) return
         fetchingTemp = true
@@ -294,6 +331,49 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TEMP_URL =
             "https://api.open-meteo.com/v1/forecast?latitude=43.1155&longitude=131.8855&current_weather=true"
+
+        private val CHARACTERS = listOf(
+            Triple('我', 'wǒ', 'я'),
+            Triple('你', 'nǐ', 'ты'),
+            Triple('他', 'tā', 'он'),
+            Triple('她', 'tā', 'она'),
+            Triple('好', 'hǎo', 'хороший'),
+            Triple('是', 'shì', 'быть, являться'),
+            Triple('不', 'bù', 'не (отрицание)'),
+            Triple('中', 'zhōng', 'середина; китайский'),
+            Triple('国', 'guó', 'страна'),
+            Triple('人', 'rén', 'человек'),
+            Triple('大', 'dà', 'большой'),
+            Triple('小', 'xiǎo', 'маленький'),
+            Triple('上', 'shàng', 'вверх; наверху'),
+            Triple('下', 'xià', 'вниз; внизу'),
+            Triple('多', 'duō', 'много'),
+            Triple('少', 'shǎo', 'мало'),
+            Triple('学', 'xué', 'учиться'),
+            Triple('爱', 'ài', 'любить; любовь'),
+            Triple('吃', 'chī', 'есть, кушать'),
+            Triple('喝', 'hē', 'пить'),
+            Triple('看', 'kàn', 'смотреть, читать'),
+            Triple('听', 'tīng', 'слушать'),
+            Triple('说', 'shuō', 'говорить'),
+            Triple('读', 'dú', 'читать'),
+            Triple('写', 'xiě', 'писать'),
+            Triple('水', 'shuǐ', 'вода'),
+            Triple('米', 'mǐ', 'рис; зерно'),
+            Triple('茶', 'chá', 'чай'),
+            Triple('猫', 'māo', 'кошка'),
+            Triple('狗', 'gǒu', 'собака'),
+            Triple('天', 'tiān', 'небо; день'),
+            Triple('日', 'rì', 'солнце; день'),
+            Triple('月', 'yuè', 'луна; месяц'),
+            Triple('山', 'shān', 'гора'),
+            Triple('河', 'hé', 'река'),
+            Triple('家', 'jiā', 'дом; семья'),
+            Triple('钱', 'qián', 'деньги'),
+            Triple('快', 'kuài', 'быстрый; скоро'),
+            Triple('慢', 'màn', 'медленный'),
+            Triple('谢', 'xiè', 'благодарить')
+        )
     }
 }
 
