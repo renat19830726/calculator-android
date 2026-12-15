@@ -5,21 +5,32 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import java.io.File
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -29,12 +40,30 @@ class MainActivity : AppCompatActivity() {
     private val expression = StringBuilder()
     private var justEvaluated = false
     private var fetchingTemp = false
+    private var recognizing = false
+    private var photoUri: Uri? = null
+    private var ocrRecognizer: TextRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsChinese = false
+
+    private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val uri = photoUri
+        if (saved && uri != null) recognizeFromPhoto(uri) else recognizing = false
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         window.statusBarColor = Color.parseColor("#0C0E13")
         window.navigationBarColor = Color.parseColor("#0C0E13")
+
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val result = tts?.setLanguage(Locale.CHINA)
+                ttsChinese = result == TextToSpeech.LANG_AVAILABLE ||
+                    result == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+            }
+        }
 
         display = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 46f)
@@ -74,7 +103,7 @@ class MainActivity : AppCompatActivity() {
         )
         val charButton = Button(this).apply {
             text = "中文 · иероглиф"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             isAllCaps = false
             stateListAnimator = null
             setTextColor(Color.WHITE)
@@ -90,10 +119,31 @@ class MainActivity : AppCompatActivity() {
             )
         }
         charButton.setOnClickListener { showRandomCharacter() }
-        charRow.addView(
-            charButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
-        )
+
+        val cameraButton = Button(this).apply {
+            text = "камера · фото"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            isAllCaps = false
+            stateListAnimator = null
+            setTextColor(Color.WHITE)
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF),
+                GradientDrawable().apply {
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    colors = intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), Color.parseColor("#7DD3FC"))
+                },
+                null
+            )
+        }
+        cameraButton.setOnClickListener { launchCamera() }
+
+        val buttonParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+            setMargins(dp(5), 0, dp(5), 0)
+        }
+        charRow.addView(charButton, buttonParams)
+        charRow.addView(cameraButton, buttonParams)
 
         root.addView(
             display,
@@ -284,9 +334,86 @@ class MainActivity : AppCompatActivity() {
 
     private fun showRandomCharacter() {
         val (char, pinyin, translation) = CHARACTERS.random()
-        display.text = char.toString()
+        display.text = char
         preview.text = "$pinyin · $translation"
         preview.visibility = View.VISIBLE
+        speakCharacter(char, pinyin)
+    }
+
+    private fun launchCamera() {
+        if (recognizing) return
+        try {
+            val dir = File(cacheDir, "images")
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, "photo_" + System.currentTimeMillis() + ".jpg")
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            photoUri = uri
+            takePhoto.launch(uri)
+        } catch (e: Exception) {
+            preview.text = "Камера недоступна"
+            preview.visibility = View.VISIBLE
+        }
+    }
+
+    private fun recognizeFromPhoto(uri: Uri) {
+        if (recognizing) return
+        recognizing = true
+        preview.text = "Распознавание…"
+        preview.visibility = View.VISIBLE
+        val recognizer = ocrRecognizer
+            ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()).also { ocrRecognizer = it }
+        try {
+            val image = InputImage.fromFilePath(this, uri)
+            recognizer.process(image)
+                .addOnSuccessListener { text -> onOcrResult(text.text) }
+                .addOnFailureListener { e ->
+                    recognizing = false
+                    preview.text = "Ошибка распознавания"
+                    preview.visibility = View.VISIBLE
+                }
+        } catch (e: Exception) {
+            recognizing = false
+            preview.text = "Не удалось открыть фото"
+            preview.visibility = View.VISIBLE
+        }
+    }
+
+    private fun onOcrResult(raw: String) {
+        recognizing = false
+        val cjk = raw.filter { it.code in 0x4E00..0x9FFF }
+        if (cjk.isEmpty()) {
+            display.text = "?"
+            preview.text = "Текст не распознан"
+            preview.visibility = View.VISIBLE
+            return
+        }
+        val hits = CHARACTERS.filter { cjk.contains(it.first) }
+        if (hits.isEmpty()) {
+            display.text = cjk.substring(0, minOf(cjk.length, 4))
+            preview.text = "Нет в словаре"
+            preview.visibility = View.VISIBLE
+            return
+        }
+        val first = hits[0]
+        display.text = hits.take(3).joinToString(" ") { it.first }
+        preview.text = "${first.second} · ${first.third}"
+        preview.visibility = View.VISIBLE
+        speakCharacter(first.first, first.second)
+    }
+
+    private fun speakCharacter(char: String, pinyin: String) {
+        val engine = tts ?: return
+        if (ttsChinese) {
+            engine.speak(char, TextToSpeech.QUEUE_FLUSH, null, "char")
+        } else {
+            val spoken = Normalizer.normalize(pinyin, Normalizer.Form.NFD).filter { it.isLetter() && it.code < 128 }
+            if (spoken.isNotEmpty()) engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "pinyin")
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        super.onDestroy()
     }
 
     private fun fetchTemperature() {
@@ -333,46 +460,195 @@ class MainActivity : AppCompatActivity() {
             "https://api.open-meteo.com/v1/forecast?latitude=43.1155&longitude=131.8855&current_weather=true"
 
         private val CHARACTERS = listOf(
-            Triple('我', "wǒ", "я"),
-            Triple('你', "nǐ", "ты"),
-            Triple('他', "tā", "он"),
-            Triple('她', "tā", "она"),
-            Triple('好', "hǎo", "хороший"),
-            Triple('是', "shì", "быть, являться"),
-            Triple('不', "bù", "не (отрицание)"),
-            Triple('中', "zhōng", "середина; китайский"),
-            Triple('国', "guó", "страна"),
-            Triple('人', "rén", "человек"),
-            Triple('大', "dà", "большой"),
-            Triple('小', "xiǎo", "маленький"),
-            Triple('上', "shàng", "вверх; наверху"),
-            Triple('下', "xià", "вниз; внизу"),
-            Triple('多', "duō", "много"),
-            Triple('少', "shǎo", "мало"),
-            Triple('学', "xué", "учиться"),
-            Triple('爱', "ài", "любить; любовь"),
-            Triple('吃', "chī", "есть, кушать"),
-            Triple('喝', "hē", "пить"),
-            Triple('看', "kàn", "смотреть, читать"),
-            Triple('听', "tīng", "слушать"),
-            Triple('说', "shuō", "говорить"),
-            Triple('读', "dú", "читать"),
-            Triple('写', "xiě", "писать"),
-            Triple('水', "shuǐ", "вода"),
-            Triple('米', "mǐ", "рис; зерно"),
-            Triple('茶', "chá", "чай"),
-            Triple('猫', "māo", "кошка"),
-            Triple('狗', "gǒu", "собака"),
-            Triple('天', "tiān", "небо; день"),
-            Triple('日', "rì", "солнце; день"),
-            Triple('月', "yuè", "луна; месяц"),
-            Triple('山', "shān", "гора"),
-            Triple('河', "hé", "река"),
-            Triple('家', "jiā", "дом; семья"),
-            Triple('钱', "qián", "деньги"),
-            Triple('快', "kuài", "быстрый; скоро"),
-            Triple('慢', "màn", "медленный"),
-            Triple('谢', "xiè", "благодарить")
+            Triple("我", "wǒ", "я"),
+            Triple("你", "nǐ", "ты"),
+            Triple("他", "tā", "он"),
+            Triple("她", "tā", "она"),
+            Triple("好", "hǎo", "хороший"),
+            Triple("是", "shì", "быть, являться"),
+            Triple("不", "bù", "не (отрицание)"),
+            Triple("中", "zhōng", "середина; китайский"),
+            Triple("国", "guó", "страна"),
+            Triple("人", "rén", "человек"),
+            Triple("大", "dà", "большой"),
+            Triple("小", "xiǎo", "маленький"),
+            Triple("上", "shàng", "вверх; наверху"),
+            Triple("下", "xià", "вниз; внизу"),
+            Triple("多", "duō", "много"),
+            Triple("少", "shǎo", "мало"),
+            Triple("学", "xué", "учиться"),
+            Triple("爱", "ài", "любить; любовь"),
+            Triple("吃", "chī", "есть, кушать"),
+            Triple("喝", "hē", "пить"),
+            Triple("看", "kàn", "смотреть, читать"),
+            Triple("听", "tīng", "слушать"),
+            Triple("说", "shuō", "говорить"),
+            Triple("读", "dú", "читать"),
+            Triple("写", "xiě", "писать"),
+            Triple("水", "shuǐ", "вода"),
+            Triple("米", "mǐ", "рис; зерно"),
+            Triple("茶", "chá", "чай"),
+            Triple("猫", "māo", "кошка"),
+            Triple("狗", "gǒu", "собака"),
+            Triple("天", "tiān", "небо; день"),
+            Triple("日", "rì", "солнце; день"),
+            Triple("月", "yuè", "луна; месяц"),
+            Triple("山", "shān", "гора"),
+            Triple("河", "hé", "река"),
+            Triple("家", "jiā", "дом; семья"),
+            Triple("钱", "qián", "деньги"),
+            Triple("快", "kuài", "быстрый; скоро"),
+            Triple("慢", "màn", "медленный"),
+            Triple("谢", "xiè", "благодарить"),
+            Triple("一", "yī", "один"),
+            Triple("二", "èr", "два"),
+            Triple("三", "sān", "три"),
+            Triple("四", "sì", "четыре"),
+            Triple("五", "wǔ", "пять"),
+            Triple("六", "liù", "шесть"),
+            Triple("七", "qī", "семь"),
+            Triple("八", "bā", "восемь"),
+            Triple("九", "jiǔ", "девять"),
+            Triple("十", "shí", "десять"),
+            Triple("零", "líng", "ноль"),
+            Triple("我们", "wǒmen", "мы"),
+            Triple("你们", "nǐmen", "вы"),
+            Triple("他们", "tāmen", "они"),
+            Triple("妈妈", "māma", "мама"),
+            Triple("爸爸", "bàba", "папа"),
+            Triple("哥哥", "gēge", "старший брат"),
+            Triple("姐姐", "jiějie", "старшая сестра"),
+            Triple("妹妹", "mèimei", "младшая сестра"),
+            Triple("朋友", "péngyou", "друг"),
+            Triple("孩子", "háizi", "ребёнок"),
+            Triple("老师", "lǎoshī", "учитель"),
+            Triple("学生", "xuésheng", "ученик; студент"),
+            Triple("医生", "yīshēng", "врач"),
+            Triple("有", "yǒu", "иметь"),
+            Triple("去", "qù", "идти; ехать"),
+            Triple("来", "lái", "приходить"),
+            Triple("做", "zuò", "делать"),
+            Triple("坐", "zuò", "сидеть"),
+            Triple("买", "mǎi", "покупать"),
+            Triple("找", "zhǎo", "искать; находить"),
+            Triple("住", "zhù", "жить; проживать"),
+            Triple("睡", "shuì", "спать"),
+            Triple("想", "xiǎng", "хотеть; думать"),
+            Triple("知道", "zhīdào", "знать"),
+            Triple("能", "néng", "мочь; уметь"),
+            Triple("会", "huì", "уметь"),
+            Triple("要", "yào", "хотеть; нужно"),
+            Triple("工作", "gōngzuò", "работа; работать"),
+            Triple("学习", "xuéxí", "учиться; изучать"),
+            Triple("开", "kāi", "открывать"),
+            Triple("走", "zǒu", "идти; гулять"),
+            Triple("回", "huí", "возвращаться"),
+            Triple("飞", "fēi", "летать"),
+            Triple("帮", "bāng", "помогать"),
+            Triple("玩", "wán", "играть"),
+            Triple("跑", "pǎo", "бегать"),
+            Triple("跳", "tiào", "прыгать"),
+            Triple("笑", "xiào", "смеяться; улыбаться"),
+            Triple("哭", "kū", "плакать"),
+            Triple("站", "zhàn", "стоять; станция"),
+            Triple("穿", "chuān", "надеть; носить"),
+            Triple("高", "gāo", "высокий"),
+            Triple("新", "xīn", "новый"),
+            Triple("热", "rè", "горячий; жарко"),
+            Triple("冷", "lěng", "холодный"),
+            Triple("忙", "máng", "занятый"),
+            Triple("累", "lèi", "усталый"),
+            Triple("漂亮", "piàoliang", "красивый"),
+            Triple("开心", "kāixīn", "весёлый; радостный"),
+            Triple("高兴", "gāoxìng", "радостный; довольный"),
+            Triple("远", "yuǎn", "далёкий"),
+            Triple("近", "jìn", "близкий"),
+            Triple("年", "nián", "год"),
+            Triple("现在", "xiànzài", "сейчас"),
+            Triple("今天", "jīntiān", "сегодня"),
+            Triple("明天", "míngtiān", "завтра"),
+            Triple("昨天", "zuótiān", "вчера"),
+            Triple("夜", "yè", "ночь"),
+            Triple("星期", "xīngqī", "неделя"),
+            Triple("分钟", "fēnzhōng", "минута"),
+            Triple("早", "zǎo", "рано; ранний"),
+            Triple("晚", "wǎn", "поздний"),
+            Triple("饭", "fàn", "еда; рис"),
+            Triple("菜", "cài", "блюдо; овощи"),
+            Triple("面包", "miànbāo", "хлеб; булочка"),
+            Triple("水果", "shuǐguǒ", "фрукты"),
+            Triple("苹果", "píngguǒ", "яблоко"),
+            Triple("牛奶", "niúnǎi", "молоко"),
+            Triple("咖啡", "kāfēi", "кофе"),
+            Triple("酒", "jiǔ", "алкоголь; вино"),
+            Triple("衣服", "yīfu", "одежда"),
+            Triple("树", "shù", "дерево"),
+            Triple("花", "huā", "цветок"),
+            Triple("鸟", "niǎo", "птица"),
+            Triple("鱼", "yú", "рыба"),
+            Triple("马", "mǎ", "лошадь"),
+            Triple("牛", "niú", "корова; бык"),
+            Triple("羊", "yáng", "овца"),
+            Triple("太阳", "tàiyáng", "солнце"),
+            Triple("风", "fēng", "ветер"),
+            Triple("雨", "yǔ", "дождь"),
+            Triple("雪", "xuě", "снег"),
+            Triple("海", "hǎi", "море"),
+            Triple("手", "shǒu", "рука; кисть"),
+            Triple("脚", "jiǎo", "нога"),
+            Triple("脸", "liǎn", "лицо"),
+            Triple("头", "tóu", "голова"),
+            Triple("东", "dōng", "восток"),
+            Triple("西", "xī", "запад"),
+            Triple("南", "nán", "юг"),
+            Triple("北", "běi", "север"),
+            Triple("里", "lǐ", "внутри"),
+            Triple("外", "wài", "снаружи"),
+            Triple("前", "qián", "перед; перёд"),
+            Triple("后", "hòu", "позади; после"),
+            Triple("门", "mén", "дверь"),
+            Triple("窗", "chuāng", "окно"),
+            Triple("学校", "xuéxiào", "школа"),
+            Triple("医院", "yīyuàn", "больница"),
+            Triple("商店", "shāngdiàn", "магазин"),
+            Triple("电话", "diànhuà", "телефон"),
+            Triple("电脑", "diànnǎo", "компьютер"),
+            Triple("手机", "shǒujī", "мобильный телефон"),
+            Triple("车", "chē", "машина; транспорт"),
+            Triple("飞机", "fēijī", "самолёт"),
+            Triple("火车", "huǒchē", "поезд"),
+            Triple("路", "lù", "дорога; путь"),
+            Triple("银行", "yínháng", "банк"),
+            Triple("公园", "gōngyuán", "парк"),
+            Triple("机场", "jīchǎng", "аэропорт"),
+            Triple("餐厅", "cāntīng", "ресторан; столовая"),
+            Triple("超市", "chāoshì", "супермаркет"),
+            Triple("地铁", "dìtiě", "метро"),
+            Triple("拍", "pāi", "фотографировать; хлопать"),
+            Triple("照片", "zhàopiàn", "фотография"),
+            Triple("图片", "túpiàn", "картинка; изображение"),
+            Triple("中文", "zhōngwén", "китайский язык"),
+            Triple("汉字", "hànzì", "китайские иероглифы"),
+            Triple("什么", "shénme", "что"),
+            Triple("谁", "shéi", "кто"),
+            Triple("哪里", "nǎlǐ", "где; куда"),
+            Triple("怎么", "zěnme", "как"),
+            Triple("这里", "zhèli", "здесь"),
+            Triple("那里", "nàlǐ", "там"),
+            Triple("很", "hěn", "очень"),
+            Triple("太", "tài", "слишком"),
+            Triple("也", "yě", "тоже"),
+            Triple("都", "dōu", "все; всё"),
+            Triple("对", "duì", "правильно; верно"),
+            Triple("疼", "téng", "болеть"),
+            Triple("病", "bìng", "болезнь; больной"),
+            Triple("药", "yào", "лекарство"),
+            Triple("红", "hóng", "красный"),
+            Triple("白", "bái", "белый"),
+            Triple("黑", "hēi", "чёрный"),
+            Triple("黄", "huáng", "жёлтый"),
+            Triple("蓝", "lán", "синий"),
+            Triple("绿", "lǜ", "зелёный")
         )
     }
 }
