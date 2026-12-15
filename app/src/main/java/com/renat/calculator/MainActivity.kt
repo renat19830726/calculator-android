@@ -1,7 +1,10 @@
 package com.renat.calculator
 
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -19,6 +22,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
@@ -394,20 +398,52 @@ class MainActivity : AppCompatActivity() {
         preview.visibility = View.VISIBLE
         val recognizer = ocrRecognizer
             ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()).also { ocrRecognizer = it }
-        try {
-            val image = InputImage.fromFilePath(this, uri)
-            recognizer.process(image)
-                .addOnSuccessListener { text -> onOcrResult(text.text) }
-                .addOnFailureListener { e ->
+        Executors.newSingleThreadExecutor().execute {
+            val bitmap = try { decodePhotoForOcr(uri) } catch (e: Exception) { null }
+            Handler(Looper.getMainLooper()).post {
+                if (bitmap == null) {
                     recognizing = false
-                    preview.text = "Ошибка распознавания"
+                    preview.text = "Не удалось открыть фото"
                     preview.visibility = View.VISIBLE
+                    return@post
                 }
-        } catch (e: Exception) {
-            recognizing = false
-            preview.text = "Не удалось открыть фото"
-            preview.visibility = View.VISIBLE
+                recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                    .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text) }
+                    .addOnFailureListener { e ->
+                        bitmap.recycle()
+                        recognizing = false
+                        preview.text = "Ошибка распознавания"
+                        preview.visibility = View.VISIBLE
+                    }
+            }
         }
+    }
+
+    private fun decodePhotoForOcr(uri: Uri): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val orientation = try {
+            contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+                ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (e: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return bitmap
+        val matrix = Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated != bitmap) bitmap.recycle()
+        return rotated
     }
 
     private fun onOcrResult(raw: String) {
