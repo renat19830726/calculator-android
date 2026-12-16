@@ -403,16 +403,20 @@ class MainActivity : AppCompatActivity() {
         val recognizer = ocrRecognizer
             ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()).also { ocrRecognizer = it }
         Executors.newSingleThreadExecutor().execute {
-            val cloudText = if (BuildConfig.VISION_API_KEY.isNotBlank()) tryCloudOcr(uri) else null
-            if (cloudText != null) {
-                Handler(Looper.getMainLooper()).post { onOcrResult(cloudText, true) }
+            if (BuildConfig.VISION_API_KEY.isBlank()) {
+                recognizeLocal(recognizer, uri, " · офлайн без ключа")
             } else {
-                recognizeLocal(recognizer, uri)
+                val cloudText = tryCloudOcr(uri)
+                if (cloudText != null) {
+                    Handler(Looper.getMainLooper()).post { onOcrResult(cloudText, " · облако") }
+                } else {
+                    recognizeLocal(recognizer, uri, " · офлайн, облако не сработало")
+                }
             }
         }
     }
 
-    private fun recognizeLocal(recognizer: TextRecognizer, uri: Uri) {
+    private fun recognizeLocal(recognizer: TextRecognizer, uri: Uri, srcTag: String) {
         val bitmap = try { decodePhotoForOcr(uri, 2048) } catch (e: Exception) { null }
         Handler(Looper.getMainLooper()).post {
             if (bitmap == null) {
@@ -420,7 +424,7 @@ class MainActivity : AppCompatActivity() {
                 return@post
             }
             recognizer.process(InputImage.fromBitmap(bitmap, 0))
-                .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text, false) }
+                .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text, srcTag) }
                 .addOnFailureListener { e -> bitmap.recycle(); showOcrError("Ошибка распознавания") }
         }
     }
@@ -500,9 +504,8 @@ class MainActivity : AppCompatActivity() {
         return rotated
     }
 
-    private fun onOcrResult(raw: String, cloud: Boolean) {
+    private fun onOcrResult(raw: String, srcTag: String) {
         recognizing = false
-        val src = if (cloud) " · облако" else " · офлайн"
         val cjk = raw.filter { it.code in 0x4E00..0x9FFF }
         if (cjk.isEmpty()) {
             display.text = "?"
@@ -514,14 +517,14 @@ class MainActivity : AppCompatActivity() {
         if (hits.isEmpty()) {
             val shown = cjk.substring(0, minOf(cjk.length, 6))
             display.text = shown
-            preview.text = "распознано · нет в словаре" + src
+            preview.text = "распознано · нет в словаре" + srcTag
             preview.visibility = View.VISIBLE
             speakCharacter(shown, "")
             return
         }
         val first = hits[0]
         display.text = hits.take(3).joinToString(" ") { it.first }
-        preview.text = "${first.second} · ${first.third}" + src
+        preview.text = "${first.second} · ${first.third}" + srcTag
         preview.visibility = View.VISIBLE
         speakCharacter(first.first, first.second)
     }
