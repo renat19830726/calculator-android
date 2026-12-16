@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -27,6 +28,9 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.math.BigDecimal
 import java.math.MathContext
@@ -399,32 +403,82 @@ class MainActivity : AppCompatActivity() {
         val recognizer = ocrRecognizer
             ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()).also { ocrRecognizer = it }
         Executors.newSingleThreadExecutor().execute {
-            val bitmap = try { decodePhotoForOcr(uri) } catch (e: Exception) { null }
-            Handler(Looper.getMainLooper()).post {
-                if (bitmap == null) {
-                    recognizing = false
-                    preview.text = "Не удалось открыть фото"
-                    preview.visibility = View.VISIBLE
-                    return@post
-                }
-                recognizer.process(InputImage.fromBitmap(bitmap, 0))
-                    .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text) }
-                    .addOnFailureListener { e ->
-                        bitmap.recycle()
-                        recognizing = false
-                        preview.text = "Ошибка распознавания"
-                        preview.visibility = View.VISIBLE
-                    }
+            val cloudText = if (BuildConfig.VISION_API_KEY.isNotBlank()) tryCloudOcr(uri) else null
+            if (cloudText != null) {
+                Handler(Looper.getMainLooper()).post { onOcrResult(cloudText) }
+            } else {
+                recognizeLocal(recognizer, uri)
             }
         }
     }
 
-    private fun decodePhotoForOcr(uri: Uri): Bitmap? {
+    private fun recognizeLocal(recognizer: TextRecognizer, uri: Uri) {
+        val bitmap = try { decodePhotoForOcr(uri, 2048) } catch (e: Exception) { null }
+        Handler(Looper.getMainLooper()).post {
+            if (bitmap == null) {
+                showOcrError("Не удалось открыть фото")
+                return@post
+            }
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text) }
+                .addOnFailureListener { e -> bitmap.recycle(); showOcrError("Ошибка распознавания") }
+        }
+    }
+
+    private fun tryCloudOcr(uri: Uri): String? {
+        val bitmap = decodePhotoForOcr(uri, 1024) ?: return null
+        try {
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            val request = JSONObject()
+                .put("image", JSONObject().put("content", base64))
+                .put("features", JSONArray().put(JSONObject().put("type", "TEXT_DETECTION")))
+            val payload = JSONObject().put("requests", JSONArray().put(request)).toString()
+            val url = URL("https://vision.googleapis.com/v1/images:annotate?key=" + BuildConfig.VISION_API_KEY)
+            val connection = url.openConnection() as HttpURLConnection
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 8000
+            connection.readTimeout = 20000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            val json = try {
+                connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (connection.responseCode != 200) return null
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                connection.disconnect()
+            }
+            val responses = JSONObject(json).optJSONArray("responses") ?: return null
+            val item = responses.optJSONObject(0) ?: return null
+            if (item.has("error")) return null
+            val full = item.optJSONObject("fullTextAnnotation")?.optString("text")
+            if (!full.isNullOrBlank()) return full
+            val annotations = item.optJSONArray("textAnnotations")
+            if (annotations != null && annotations.length() > 0) {
+                val description = annotations.getJSONObject(0).optString("description")
+                if (description.isNotBlank()) return description
+            }
+            return null
+        } catch (e: Exception) {
+            return null
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun showOcrError(message: String) {
+        recognizing = false
+        preview.text = message
+        preview.visibility = View.VISIBLE
+    }
+
+    private fun decodePhotoForOcr(uri: Uri, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
         val orientation = try {

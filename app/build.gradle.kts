@@ -3,16 +3,25 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val localProperties = java.util.Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) localProperties.load(localPropertiesFile.inputStream())
+
 android {
     namespace = "com.renat.calculator"
     compileSdk = 34
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.renat.calculator"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
+        buildConfigField("String", "VISION_API_KEY", "\"" + (localProperties.getProperty("visionApiKey") ?: "") + "\"")
     }
 
     compileOptions {
