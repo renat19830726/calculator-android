@@ -405,7 +405,7 @@ class MainActivity : AppCompatActivity() {
         Executors.newSingleThreadExecutor().execute {
             val cloudText = if (BuildConfig.VISION_API_KEY.isNotBlank()) tryCloudOcr(uri) else null
             if (cloudText != null) {
-                Handler(Looper.getMainLooper()).post { onOcrResult(cloudText) }
+                Handler(Looper.getMainLooper()).post { onOcrResult(cloudText, true) }
             } else {
                 recognizeLocal(recognizer, uri)
             }
@@ -420,7 +420,7 @@ class MainActivity : AppCompatActivity() {
                 return@post
             }
             recognizer.process(InputImage.fromBitmap(bitmap, 0))
-                .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text) }
+                .addOnSuccessListener { text -> bitmap.recycle(); onOcrResult(text.text, false) }
                 .addOnFailureListener { e -> bitmap.recycle(); showOcrError("Ошибка распознавания") }
         }
     }
@@ -500,8 +500,9 @@ class MainActivity : AppCompatActivity() {
         return rotated
     }
 
-    private fun onOcrResult(raw: String) {
+    private fun onOcrResult(raw: String, cloud: Boolean) {
         recognizing = false
+        val src = if (cloud) " · облако" else " · офлайн"
         val cjk = raw.filter { it.code in 0x4E00..0x9FFF }
         if (cjk.isEmpty()) {
             display.text = "?"
@@ -513,14 +514,14 @@ class MainActivity : AppCompatActivity() {
         if (hits.isEmpty()) {
             val shown = cjk.substring(0, minOf(cjk.length, 6))
             display.text = shown
-            preview.text = "распознано · нет в словаре"
+            preview.text = "распознано · нет в словаре" + src
             preview.visibility = View.VISIBLE
             speakCharacter(shown, "")
             return
         }
         val first = hits[0]
         display.text = hits.take(3).joinToString(" ") { it.first }
-        preview.text = "${first.second} · ${first.third}"
+        preview.text = "${first.second} · ${first.third}" + src
         preview.visibility = View.VISIBLE
         speakCharacter(first.first, first.second)
     }
@@ -1028,7 +1029,14 @@ class MainActivity : AppCompatActivity() {
             Triple("身体", "shēntǐ", "тело; здоровье"),
             Triple("时候", "shíhou", "момент; пора"),
             Triple("火车站", "huǒchēzhàn", "вокзал; ж/д станция"),
-            Triple("出租车", "chūzūchē", "такси")
+            Triple("出租车", "chūzūchē", "такси"),
+            Triple("安", "ān", "покой; безопасность"),
+            Triple("的", "de", "частица принадлежности"),
+            Triple("机", "jī", "машина; аппарат"),
+            Triple("双", "shuāng", "пара; счётное слово для пар"),
+            Triple("次", "cì", "раз (кратность); следующий"),
+            Triple("为", "wèi", "для; ради; чтобы"),
+            Triple("以", "yǐ", "с помощью; при помощи; чтобы")
         )
     }
 }
